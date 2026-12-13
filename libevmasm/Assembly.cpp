@@ -47,6 +47,7 @@
 #include <fstream>
 #include <limits>
 #include <iterator>
+#include <set>
 #include <stack>
 
 using namespace solidity;
@@ -1076,6 +1077,17 @@ LinkerObject const& Assembly::assembleLegacy() const
 	unsigned bytesRequiredIncludingData = bytesRequiredForCode + 1 + static_cast<unsigned>(m_auxiliaryData.size());
 	for (auto const& sub: m_subs)
 		bytesRequiredIncludingData += static_cast<unsigned>(sub->assemble().bytecode.size());
+	// A sub-assembly referenced via a path with more than one element is not among our direct
+	// sub-assemblies and gets a copy of its own appended to the bytecode, in addition to the one
+	// already embedded in the direct sub-assembly containing it.
+	std::set<SubAssemblyID> indirectSubs;
+	for (AssemblyItem const& item: m_items)
+		if (item.type() == PushSub)
+		{
+			SubAssemblyID const subId{item.data()};
+			if (subId.value >= m_subs.size() && indirectSubs.insert(subId).second)
+				bytesRequiredIncludingData += static_cast<unsigned>(subAssemblyById(subId)->assemble().bytecode.size());
+		}
 
 	unsigned bytesPerDataRef = numberEncodingSize(bytesRequiredIncludingData);
 	ret.bytecode.reserve(bytesRequiredIncludingData);
@@ -1219,19 +1231,24 @@ LinkerObject const& Assembly::assembleLegacy() const
 		// Append an INVALID here to help tests find miscompilation.
 		ret.bytecode.push_back(static_cast<uint8_t>(Instruction::INVALID));
 
+	auto const writeDataRef = [&](size_t _bytecodeOffset, size_t _position) {
+		assertThrow(numberEncodingSize(_position) <= bytesPerDataRef, AssemblyException, "Data reference too large for reserved space.");
+		bytesRef r(ret.bytecode.data() + _bytecodeOffset, bytesPerDataRef);
+		toBigEndian(_position, r);
+	};
+
 	std::map<LinkerObject, size_t> subAssemblyOffsets;
 	for (auto const& [subIdPath, bytecodeOffset]: subRefs)
 	{
 		LinkerObject subObject = subAssemblyById(subIdPath)->assemble();
-		bytesRef r(ret.bytecode.data() + bytecodeOffset, bytesPerDataRef);
 
 		// In order for de-duplication to kick in, not only must the bytecode be identical, but
 		// link and immutables references as well.
 		if (size_t* subAssemblyOffset = util::valueOrNullptr(subAssemblyOffsets, subObject))
-			toBigEndian(*subAssemblyOffset, r);
+			writeDataRef(bytecodeOffset, *subAssemblyOffset);
 		else
 		{
-			toBigEndian(ret.bytecode.size(), r);
+			writeDataRef(bytecodeOffset, ret.bytecode.size());
 			subAssemblyOffsets[subObject] = ret.bytecode.size();
 			ret.bytecode += subObject.bytecode;
 		}
@@ -1278,20 +1295,14 @@ LinkerObject const& Assembly::assembleLegacy() const
 		if (references.first == references.second)
 			continue;
 		for (auto ref = references.first; ref != references.second; ++ref)
-		{
-			bytesRef r(ret.bytecode.data() + ref->second, bytesPerDataRef);
-			toBigEndian(ret.bytecode.size(), r);
-		}
+			writeDataRef(ref->second, ret.bytecode.size());
 		ret.bytecode += dataItem.second;
 	}
 
 	ret.bytecode += m_auxiliaryData;
 
 	for (unsigned pos: sizeRefs)
-	{
-		bytesRef r(ret.bytecode.data() + pos, bytesPerDataRef);
-		toBigEndian(ret.bytecode.size(), r);
-	}
+		writeDataRef(pos, ret.bytecode.size());
 	return ret;
 }
 

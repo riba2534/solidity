@@ -1,6 +1,7 @@
 ### 0.9.1 (unreleased)
 
 Important Bugfixes:
+* Assembler: Fix data references being silently truncated in objects that use both the creation code and the runtime code of the same contract. The separate copy of the nested sub-assembly appended to such an object was not taken into account when determining how many bytes to reserve for data references.
 * Yul Optimizer: Fix `UnusedStoreEliminator` incorrectly removing `mstore` or `sstore` instructions when handling reassigned variables or variables declared inside a loop.
 
 Language Features:
